@@ -1,9 +1,12 @@
 from dotenv import load_dotenv
 import os
 import sys
-from telegram.ext import Application, CommandHandler, MessageHandler, filters
+from telegram import Update
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from handlers.commands import start_command, help_command
 from handlers.messages import handle_message
+from handlers.results import handle_results_button
+from services.search_sessions import CALLBACK_PREFIX
 from services.utils import error_handler
 
 load_dotenv()
@@ -21,5 +24,8 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_handler(CallbackQueryHandler(handle_results_button, pattern=f"^{CALLBACK_PREFIX}:"))
     app.add_error_handler(error_handler)
-    app.run_polling()
+    # Named explicitly: otherwise Telegram keeps the update types of an earlier
+    # setup, which may not include button presses.
+    app.run_polling(allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY])

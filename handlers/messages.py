@@ -5,7 +5,7 @@ import time
 import os
 from html import escape
 from urllib.parse import urlparse
-from telegram import Update, InputMediaPhoto
+from telegram import InlineKeyboardMarkup, InputMediaPhoto, Message, Update
 from telegram.ext import ContextTypes
 from services.translation import is_hebrew, translate_titles_to_hebrew, translate_to_english_with_debug
 from services.aliexpress_api import (
@@ -23,7 +23,8 @@ from services.aliexpress_api import (
 from services.logging import log_search
 from services.ai_filter import MAX_TITLES, judge_titles
 from services.relevance import match_search_words, search_relevance_score, tokenize
-from services.utils import pick_top_products, rank_products, shortlist
+from services.search_sessions import PAGE_SIZE, get_session, order_by_best, results_keyboard, save_session
+from services.utils import rank_products, shortlist
 
 BUTTON_QUERY_MAP = {
     "נעליים": {"keywords": "shoes", "category_env": "ALI_CATEGORY_SHOES"},
@@ -365,26 +366,54 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
         annotate_product(p, keyword_words, hot_products_requested)
 
     # Most relevant first, then best combination of sales, rating and discount.
-    top5 = pick_top_products(rank_products(enriched_candidates))
+    # The rest is kept for the "show more" and sort buttons.
+    ordered = order_by_best(enriched_candidates)
+    top5 = ordered[:PAGE_SIZE]
     print("TOP_RESULTS:", json.dumps([
         {"title": p["__title"], "sales": p["__total_sales"], "rate": p["__rate"], "relevance": p["__relevance"]}
         for p in top5
     ], ensure_ascii=False))
 
+    query_label = normalized_text if button_query_config or hot_products_requested else text
+    token = save_session(query_label, chat_id, ordered)
+    keyboard = results_keyboard(token, get_session(token, chat_id), "best", 0)
+    await send_products(update.message, context, top5, timer, reply_markup=keyboard)
+
+
+async def send_photos(context: ContextTypes.DEFAULT_TYPE, chat_id: int, images: list[tuple[str, str]]) -> None:
+    if len(images) == 1:  # an album needs at least two photos
+        await context.bot.send_photo(chat_id=chat_id, photo=images[0][0], caption=images[0][1])
+        return
+    await context.bot.send_media_group(
+        chat_id=chat_id,
+        media=[InputMediaPhoto(media=img, caption=cap) for img, cap in images],
+    )
+
+
+async def send_products(
+    message: Message,
+    context: ContextTypes.DEFAULT_TYPE,
+    products: list[dict],
+    timer: StageTimer,
+    header: str | None = None,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> None:
+    """Send one page of annotated products: a photo album, then a message with
+    the details, the links and the buttons."""
     # Both at once:
     # - every product should link through the affiliate account; products the
     #   search returned without promotion_link get one from link.generate;
     # - all titles are translated in one request (separate requests hit
     #   Google's rate limit).
     _, translated_titles = await asyncio.gather(
-        ensure_affiliate_links(top5),
-        translate_titles_to_hebrew([p.get("__title", "") for p in top5]),
+        ensure_affiliate_links(products),
+        translate_titles_to_hebrew([p.get("__title", "") for p in products]),
     )
     timer.mark("links_and_titles")
 
     images = []
     captions = []
-    for p, translated_title in zip(top5, translated_titles):
+    for p, translated_title in zip(products, translated_titles):
         title = p.get("__title", "")
         image = p.get("product_main_image_url") or p.get("image_url")
         link = pick_best_product_link(p)
@@ -415,22 +444,16 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
 
     if images:
         try:
-            await context.bot.send_media_group(
-                chat_id=chat_id,
-                media=[InputMediaPhoto(media=small_image_url(img), caption=cap) for img, cap in images],
-            )
+            await send_photos(context, message.chat.id, [(small_image_url(img), cap) for img, cap in images])
         except Exception as e:
             print("שגיאה באלבום (תמונות מוקטנות), מנסה עם התמונות המקוריות:", e)
             try:
-                await context.bot.send_media_group(
-                    chat_id=chat_id,
-                    media=[InputMediaPhoto(media=img, caption=cap) for img, cap in images],
-                )
+                await send_photos(context, message.chat.id, images)
             except Exception as e2:
                 print("שגיאה באלבום:", e2)
         timer.mark("album")
 
-    html_parts = []
+    html_parts = [f"<b>{escape(header)}</b>"] if header else []
     for part, link in captions:
         safe_part = escape(part)
         if link and link != "N/A":
@@ -440,13 +463,14 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
 
     message_html = "\n\n".join(html_parts)
     try:
-        await update.message.reply_text(
+        await message.reply_text(
             message_html,
             parse_mode="HTML",
             disable_web_page_preview=True,
+            reply_markup=reply_markup,
         )
     except Exception as e:
         print("שגיאה בשליחת הודעת קישורים:", e)
-        plain_text = message_html.replace("<a href=\"", "").replace("\">קישור למוצר</a>", "קישור למוצר")
-        await update.message.reply_text(plain_text, disable_web_page_preview=True)
+        plain_text = message_html.replace("<b>", "").replace("</b>", "").replace("<a href=\"", "").replace("\">קישור למוצר</a>", "קישור למוצר")
+        await message.reply_text(plain_text, disable_web_page_preview=True, reply_markup=reply_markup)
     timer.mark("text_message")
