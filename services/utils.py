@@ -65,6 +65,18 @@ def keep_best_sellers(products: list[dict]) -> list[dict]:
     return products
 
 
+def drop_low_rated(products: list[dict], min_rating: float | None = None) -> list[dict]:
+    """Without products rated below min_rating (default ALI_MIN_RATING or
+    85%), as long as at least 5 remain. Unrated products are kept."""
+    if min_rating is None:
+        try:
+            min_rating = float(os.getenv("ALI_MIN_RATING", "85"))
+        except ValueError:
+            min_rating = 85.0
+    well_rated = [p for p in products if not p.get("__rate") or p["__rate"] >= min_rating]
+    return well_rated if len(well_rated) >= 5 else products
+
+
 def rank_products(products: list[dict], min_rating: float | None = None) -> list[dict]:
     """Order annotated products (see annotate_product) best first.
 
@@ -75,17 +87,8 @@ def rank_products(products: list[dict], min_rating: float | None = None) -> list
     3. Within a tier, a value score combining sales volume (55%, log scale
        vs. the best seller in the list), rating (40%, pulled towards average
        when there are few sales) and discount (5%).
-    Products rated below min_rating (default ALI_MIN_RATING or 85%) are
-    dropped, as long as at least 5 products remain."""
-    if min_rating is None:
-        try:
-            min_rating = float(os.getenv("ALI_MIN_RATING", "85"))
-        except ValueError:
-            min_rating = 85.0
-
-    well_rated = [p for p in products if not p.get("__rate") or p["__rate"] >= min_rating]
-    if len(well_rated) >= 5:
-        products = well_rated
+    Products with a low rating are dropped first (see drop_low_rated)."""
+    products = drop_low_rated(products, min_rating)
     products = keep_best_sellers(products)
     add_value_scores(products)
     return sorted(
