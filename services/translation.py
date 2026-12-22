@@ -3,10 +3,10 @@ import os
 import time
 from typing import Dict, Tuple
 
-import requests
 from deep_translator import GoogleTranslator, MyMemoryTranslator
 from dotenv import load_dotenv
 
+from services import gemini
 from services.hebrew_queries import translate_known_query
 
 load_dotenv()
@@ -60,23 +60,8 @@ _GEMINI_TITLE_PROMPT = (
 
 
 def _translate_gemini(text: str, source: str, target: str) -> str:
-    model = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.1-flash-lite"
-    payload = {
-        "systemInstruction": {"parts": [{"text": _GEMINI_QUERY_PROMPT if target == "en" else _GEMINI_TITLE_PROMPT}]},
-        "contents": [{"role": "user", "parts": [{"text": text}]}],
-    }
-    if model.startswith("gemini-3"):
-        payload["generationConfig"] = {"thinkingConfig": {"thinkingLevel": "minimal"}}
-
-    response = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        headers={"x-goog-api-key": os.getenv("GEMINI_API_KEY", "").strip()},
-        json=payload,
-        timeout=PROVIDER_TIMEOUT_SECONDS,
-    )
-    response.raise_for_status()
-    parts = response.json()["candidates"][0]["content"]["parts"]
-    return _normalize_text("".join(part.get("text", "") for part in parts if not part.get("thought")))
+    prompt = _GEMINI_QUERY_PROMPT if target == "en" else _GEMINI_TITLE_PROMPT
+    return _normalize_text(gemini.generate(prompt, text, timeout=PROVIDER_TIMEOUT_SECONDS))
 
 
 def _translate_with_provider(provider: str, text: str, source: str, target: str) -> str:
@@ -92,7 +77,7 @@ def _translate_with_provider(provider: str, text: str, source: str, target: str)
 def _provider_order() -> list:
     preferred = os.getenv("TRANSLATION_PROVIDER", PREFERRED_PROVIDER).strip().lower()
     order = [preferred] + [p for p in PROVIDER_ORDER if p != preferred]
-    if not os.getenv("GEMINI_API_KEY", "").strip():
+    if not gemini.is_configured():
         order = [p for p in order if p != "gemini"]
     return order
 

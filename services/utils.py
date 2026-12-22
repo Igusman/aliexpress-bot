@@ -87,7 +87,25 @@ def rank_products(products: list[dict], min_rating: float | None = None) -> list
     if len(well_rated) >= 5:
         products = well_rated
     products = keep_best_sellers(products)
+    add_value_scores(products)
+    return sorted(
+        products,
+        key=lambda x: (
+            -relevance_tier(x),
+            -(x["__value_score"] + RELEVANCE_BONUS * x.get("__relevance", 0.0) / 100),
+        ),
+    )
 
+
+def shortlist(products: list[dict], limit: int) -> list[dict]:
+    """Different products worth a closer look: popular, or a good word match."""
+    add_value_scores(products)
+    ranked = sorted(products, key=lambda x: -(x["__value_score"] + x.get("__relevance", 0.0) / 100))
+    return pick_top_products(ranked, limit)
+
+
+def add_value_scores(products: list[dict]) -> None:
+    """Set __discount and __value_score (0-1: sales, rating and discount)."""
     max_sales = max((p.get("__total_sales", 0) for p in products), default=0)
     for p in products:
         rate = p.get("__rate") or 0.0
@@ -101,14 +119,6 @@ def rank_products(products: list[dict], min_rating: float | None = None) -> list
         p["__value_score"] = round(
             RATING_WEIGHT * rate_n + SALES_WEIGHT * sales_n + DISCOUNT_WEIGHT * disc_n, 4
         )
-
-    return sorted(
-        products,
-        key=lambda x: (
-            -relevance_tier(x),
-            -(x["__value_score"] + RELEVANCE_BONUS * x.get("__relevance", 0.0) / 100),
-        ),
-    )
 
 
 def pick_top_products(ranked: list[dict], limit: int = 5) -> list[dict]:

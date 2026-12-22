@@ -47,7 +47,7 @@ SYNONYM_CREDIT = 0.8
 _ACCESSORY_NOUNS = {
     "accessory", "adhesive", "band", "bracket", "case", "cover", "film", "glue", "guard", "holder", "insole", "lace", "mount",
     "organizer", "part", "patch", "pouch", "protector", "rack", "repair",
-    "replacement", "shoelace", "skin", "stand", "sticker", "strap", "tire", "tube",
+    "replacement", "shoelace", "skin", "stand", "sticker", "strap", "stretcher", "tire", "tree", "tube",
 }
 # Before "for <product>", these do too ("Charger for iPhone").
 _ACCESSORY_FOR_NOUNS = _ACCESSORY_NOUNS | {

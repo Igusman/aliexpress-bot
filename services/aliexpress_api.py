@@ -247,8 +247,8 @@ async def search_products_with_fallback(
     Modes:
     - smartmatch: use smartmatch only
     - query: use product.query only
-    - hybrid (default): merge smartmatch, product.query and product.query
-      sorted by sales (two pages). The default order of product.query is mostly
+    - hybrid (default): merge product.query and product.query sorted by
+      sales (two pages). Smartmatch is not used: it requires a device_id. The default order of product.query is mostly
       products nobody bought, so the best sellers have to be asked for. The
       caller filters the merged list by relevance.
     """
@@ -287,10 +287,9 @@ async def search_products_with_fallback(
         call_aliexpress_sync_api("aliexpress.affiliate.product.query", query_params),
         call_aliexpress_sync_api("aliexpress.affiliate.product.query", top_sales_params),
         call_aliexpress_sync_api("aliexpress.affiliate.product.query", {**top_sales_params, "page_no": page_no + 1}),
-        call_aliexpress_sync_api("aliexpress.affiliate.product.smartmatch", smartmatch_params),
     )
     product_lists = [find_products_in_response(r) or [] for r in responses]
-    for name, response, found in zip(("query", "top_sales", "top_sales_2", "smartmatch"), responses, product_lists):
+    for name, response, found in zip(("query", "top_sales", "top_sales_2"), responses, product_lists):
         if not found:
             print(f"ALI_EMPTY_SEARCH ({name}): {get_api_error(response)}")
     merged = merge_products(product_lists)
@@ -298,7 +297,7 @@ async def search_products_with_fallback(
         return responses[0], "aliexpress.affiliate.product.query"
     counts = "/".join(str(len(products)) for products in product_lists)
     data = {"merged_response": {"resp_result": {"resp_code": 200, "result": {"products": {"product": merged}}}}}
-    return data, f"hybrid (query/top_sales/top_sales_2/smartmatch: {counts})"
+    return data, f"hybrid (query/top_sales/top_sales_2: {counts})"
 
 
 def merge_products(product_lists: list[list[dict]]) -> list[dict]:

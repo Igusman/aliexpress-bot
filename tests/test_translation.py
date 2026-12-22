@@ -85,6 +85,8 @@ def test_gemini_request_and_response(monkeypatch):
     sent = {}
 
     class Response:
+        status_code = 200
+
         def raise_for_status(self):
             pass
 
@@ -95,7 +97,7 @@ def test_gemini_request_and_response(monkeypatch):
         sent.update(url=url, **kwargs)
         return Response()
 
-    monkeypatch.setattr(t.requests, "post", post)
+    monkeypatch.setattr(t.gemini.requests, "post", post)
     assert t._translate_gemini("x", "he", "en") == "power bank"
     assert sent["url"].endswith("/models/gemini-3.1-flash-lite:generateContent")
     assert sent["headers"] == {"x-goog-api-key": "test-key"}

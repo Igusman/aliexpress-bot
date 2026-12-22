@@ -21,8 +21,9 @@ from services.aliexpress_api import (
     search_products_with_fallback,
 )
 from services.logging import log_search
+from services.ai_filter import MAX_TITLES, judge_titles
 from services.relevance import match_search_words, search_relevance_score, tokenize
-from services.utils import pick_top_products, rank_products
+from services.utils import pick_top_products, rank_products, shortlist
 
 BUTTON_QUERY_MAP = {
     "נעליים": {"keywords": "shoes", "category_env": "ALI_CATEGORY_SHOES"},
@@ -117,12 +118,30 @@ def annotate_product(p: dict, keyword_words: list[str], hot_products_requested: 
     """Compute the ranking metrics (stored on the product as __* keys) and return the product."""
     title = product_title(p)
     p["__title"] = title
-    p["__relevance"] = search_relevance_score(title, keyword_words) if not hot_products_requested else 0.0
+    if "__ai_relevance" in p:
+        p["__relevance"] = p["__ai_relevance"]
+    else:
+        p["__relevance"] = search_relevance_score(title, keyword_words) if not hot_products_requested else 0.0
     p["__rate"] = pick_best_rate(p)
     p["__review_count"] = pick_best_count(p, REVIEW_COUNT_KEYS)
     p["__trade_count"] = pick_best_count(p, TRADE_COUNT_KEYS)
     p["__total_sales"] = max(p["__review_count"], p["__trade_count"])
     return p
+
+
+async def ai_matches(products: list[dict], query: str, english_query: str) -> list[dict] | None:
+    """The annotated products that Gemini says fit the query (possibly none),
+    or None if there is no verdict and the word rules should decide."""
+    candidates = shortlist([p for p in products if p["__relevance"] > 0], MAX_TITLES)
+    verdict = await judge_titles(query, english_query, [p["__title"] for p in candidates])
+    if verdict is None:
+        return None
+    matches = []
+    for index, relevance in verdict.items():
+        p = candidates[index]
+        p["__ai_relevance"] = p["__relevance"] = relevance
+        matches.append(p)
+    return matches
 
 
 async def ensure_affiliate_links(products: list[dict]) -> None:
@@ -318,21 +337,18 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
             await update.message.reply_text("❌ לא נמצאו מוצרים.")
         return
 
-    filtered = []
-    for p in products:
-        title = product_title(p)
-
-        if not hot_products_requested and not match_search_words(title, keyword_words):
-            continue
-
-        filtered.append(annotate_product(p, keyword_words, hot_products_requested))
+    products = [annotate_product(p, keyword_words, hot_products_requested) for p in products]
+    if hot_products_requested:
+        filtered = products
+    else:
+        filtered = await ai_matches(products, normalized_text if button_query_config else text, translated_text)
+        timer.mark("ai_filter")
+        if filtered is None:
+            filtered = [p for p in products if match_search_words(p["__title"], keyword_words)]
 
     if not filtered and not hot_products_requested:
         # Only products that match at least one search word; never random products.
-        fallback_ranked = [
-            p for p in (annotate_product(p, keyword_words, hot_products_requested) for p in products)
-            if p["__relevance"] > 0
-        ]
+        fallback_ranked = [p for p in products if p["__relevance"] > 0]
         if not fallback_ranked:
             await update.message.reply_text("❌ לא נמצאו מוצרים מתאימים לחיפוש. נסה לנסח אחרת.")
             return
