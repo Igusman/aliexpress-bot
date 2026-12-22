@@ -67,6 +67,7 @@ _DESCRIPTORS = {
 ACCESSORY_PENALTY = 60
 MISSING_PRODUCT_PENALTY = 30
 OTHER_MODEL_PENALTY = 40
+OTHER_GENDER_PENALTY = 40
 
 
 def tokenize(text: str) -> list[str]:
@@ -165,6 +166,15 @@ def _names_other_model(title: list[str], query: list[str]) -> bool:
     return False
 
 
+def _for_other_gender(title: list[str], query: list[str]) -> bool:
+    """"men shoes" vs. a title that mentions only women (or the reverse)."""
+    men, women = _SYNONYMS["man"], _SYNONYMS["woman"]
+    for wanted, other in ((men, women), (women, men)):
+        if wanted & set(query) and not other & set(query):
+            return bool(other & set(title)) and not wanted & set(title)
+    return False
+
+
 def search_relevance_score(product_title: str, keyword_words: list[str]) -> float:
     query = _content_words(keyword_words)
     title = [stem(w) for w in tokenize(product_title)]
@@ -183,6 +193,8 @@ def search_relevance_score(product_title: str, keyword_words: list[str]) -> floa
         score -= ACCESSORY_PENALTY
     if _names_other_model(title, query):
         score -= OTHER_MODEL_PENALTY
+    if _for_other_gender(title, query):
+        score -= OTHER_GENDER_PENALTY
     return max(0.0, round(score, 2))
 
 

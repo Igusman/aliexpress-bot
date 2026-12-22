@@ -38,12 +38,41 @@ def discount_percent(product: dict) -> float:
     return 0.0
 
 
+# (lowest relevance tier, fewest sales). The first pair that still leaves 5
+# different products is used, so a product with a handful of orders shows up
+# only when there is nothing better, even if its title matches perfectly.
+SELECTION_LEVELS = ((3, 100), (3, 30), (2, 100), (2, 30), (3, 10), (2, 10), (2, 1), (0, 10), (0, 1))
+
+# Added to the value score (0-1) of a full match, to break near-ties.
+RELEVANCE_BONUS = 0.2
+
+
+def relevance_tier(product: dict) -> int:
+    """3: matches the query, 2: matches at least half of it, 0-1: barely."""
+    return min(3, int(product.get("__relevance", 0.0) // 25))
+
+
+def keep_best_sellers(products: list[dict]) -> list[dict]:
+    """Only well-selling products, preferring good matches, as long as at
+    least 5 different ones remain."""
+    for min_tier, min_sales in SELECTION_LEVELS:
+        kept = [
+            p for p in products
+            if relevance_tier(p) >= min_tier and p.get("__total_sales", 0) >= min_sales
+        ]
+        if len(pick_top_products(kept)) == 5:
+            return kept
+    return products
+
+
 def rank_products(products: list[dict], min_rating: float | None = None) -> list[dict]:
     """Order annotated products (see annotate_product) best first.
 
-    1. Relevance to the query, in buckets of 25 points, so a title that
-       matches all search words beats one that matches half of them.
-    2. Within a bucket, a value score combining sales volume (55%, log scale
+    1. Products with few sales are dropped when enough better sellers match
+       the query (see keep_best_sellers).
+    2. Relevance tier, so a title that matches the query beats one that
+       matches half of it.
+    3. Within a tier, a value score combining sales volume (55%, log scale
        vs. the best seller in the list), rating (40%, pulled towards average
        when there are few sales) and discount (5%).
     Products rated below min_rating (default ALI_MIN_RATING or 85%) are
@@ -57,6 +86,7 @@ def rank_products(products: list[dict], min_rating: float | None = None) -> list
     well_rated = [p for p in products if not p.get("__rate") or p["__rate"] >= min_rating]
     if len(well_rated) >= 5:
         products = well_rated
+    products = keep_best_sellers(products)
 
     max_sales = max((p.get("__total_sales", 0) for p in products), default=0)
     for p in products:
@@ -74,7 +104,10 @@ def rank_products(products: list[dict], min_rating: float | None = None) -> list
 
     return sorted(
         products,
-        key=lambda x: (-(x.get("__relevance", 0.0) // 25), -x["__value_score"]),
+        key=lambda x: (
+            -relevance_tier(x),
+            -(x["__value_score"] + RELEVANCE_BONUS * x.get("__relevance", 0.0) / 100),
+        ),
     )
 
 

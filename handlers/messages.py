@@ -350,6 +350,10 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
 
     # Most relevant first, then best combination of sales, rating and discount.
     top5 = pick_top_products(rank_products(enriched_candidates))
+    print("TOP_RESULTS:", json.dumps([
+        {"title": p["__title"], "sales": p["__total_sales"], "rate": p["__rate"], "relevance": p["__relevance"]}
+        for p in top5
+    ], ensure_ascii=False))
 
     # Both at once:
     # - every product should link through the affiliate account; products the

@@ -17,11 +17,10 @@ def extract_key_data(api_data: dict, limit: int = 5):
         key_products.append({
             "title": p.get("title") or p.get("product_title") or p.get("productTitle"),
             "evaluate_rate": p.get("evaluate_rate"),
-            "review_count": p.get("review_count"),
-            "trade_count": p.get("trade_count"),
+            "sales": p.get("lastest_volume"),
             "target_sale_price": p.get("target_sale_price"),
             "target_original_price": p.get("target_original_price"),
-            "promotion_link": p.get("promotion_link"),
+            "has_promotion_link": bool(p.get("promotion_link")),
         })
 
     return {

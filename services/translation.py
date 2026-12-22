@@ -7,6 +7,8 @@ import requests
 from deep_translator import GoogleTranslator, MyMemoryTranslator
 from dotenv import load_dotenv
 
+from services.hebrew_queries import translate_known_query
+
 load_dotenv()
 
 # Free providers first; ChatGPT (paid) is the last resort.
@@ -104,23 +106,6 @@ def _provider_order() -> list:
     return [preferred] + [p for p in PROVIDER_ORDER if p != preferred]
 
 
-# Hebrew product names that a literal translation gets wrong ("backup battery"
-# instead of "power bank"). Used only when the whole query is one of these.
-_QUERY_GLOSSARY = {
-    "סוללת גיבוי": "power bank",
-    "סוללה ניידת": "power bank",
-    "מטען נייד": "power bank",
-    "תיק צד": "crossbody bag",
-    "מצלמת רכב": "dash cam",
-    "מצלמת דרך": "dash cam",
-    "מכונת תספורת": "hair clipper",
-    "מברגה": "electric screwdriver",
-    "פנס ראש": "headlamp",
-    "נעלי בית": "slippers",
-    "נעלי ספורט": "sneakers",
-}
-
-
 def _compare_debug_enabled() -> bool:
     return os.getenv("TRANSLATION_COMPARE_DEBUG", "0").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -207,10 +192,12 @@ async def translate_to_english_with_debug(text: str) -> Tuple[str, str, Dict[str
     comparison: Dict[str, Dict[str, str]] = {}
     if _compare_debug_enabled():
         comparison = await compare_translations(text, source="he", target="en")
-    known = _QUERY_GLOSSARY.get(" ".join(text.split()))
+    known = translate_known_query(text)
     if known:
-        return known, "glossary", comparison
+        return known, "dictionary", comparison
     selected_text, provider = await translate(text, source="he", target="en")
+    # MyMemory sometimes returns escaped text such as "Men\\'\\s Shoes".
+    selected_text = selected_text.replace("\\", "")
     if not selected_text:
         selected_text = text
     return selected_text, provider, comparison
@@ -246,8 +233,5 @@ async def translate_titles_to_hebrew(titles: list[str]) -> list[str]:
     lines = [line.strip() for line in joined.split("\n") if line.strip()] if joined else []
     if len(lines) == len(clean):
         return lines
-    results = []
-    for title in clean:
-        translated, _ = await translate(title, source="en", target="he")
-        results.append(translated or title)
-    return results
+    results = await asyncio.gather(*(translate(title, source="en", target="he") for title in clean))
+    return [translated or title for (translated, _), title in zip(results, clean)]

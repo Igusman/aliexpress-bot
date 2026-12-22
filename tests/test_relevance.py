@@ -4,6 +4,7 @@ import pytest
 
 import services.aliexpress_api as api
 import services.translation as translation
+from services.hebrew_queries import translate_known_query
 from services.relevance import match_search_words, search_relevance_score, tokenize
 from services.utils import pick_top_products, rank_products
 
@@ -34,6 +35,7 @@ def test_matches(query, title):
     ("iphone 15", "Shockproof Case For iPhone 15 Pro"),
     ("iphone 15", "Apple iPhone 14 128GB"),
     ("electric scooter", "Electric Scooter Tire Inner Tube"),
+    ("men shoes", "Women Casual Shoes Summer"),
     ("shoes", "Stackable Shoe Rack Organizer"),
     ("wireless gaming mouse", "Desk Lamp"),
     ("gaming mouse", "Gaming Keyboard RGB"),
@@ -100,4 +102,50 @@ def test_glossary_query_needs_no_translation_service(monkeypatch):
 
     monkeypatch.setattr(translation, "_translate_with_provider", fail)
     text, provider, _ = asyncio.run(translation.translate_to_english_with_debug("סוללת  גיבוי"))
-    assert (text, provider) == ("power bank", "glossary")
+    assert (text, provider) == ("power bank", "dictionary")
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("נעלי גברים", "men shoes"),
+    ("נעלי ספורט לגברים", "men sneakers"),
+    ("אוזניות אלחוטיות", "wireless headphones"),
+    ("כיסוי לאייפון 15", "iphone 15 case"),
+    ("כיסוי ל iphone 15 pro", "iphone 15 pro case"),
+    ("רצועה לשעון חכם", "smart watch strap"),
+    ("בקבוק מים לילדים", "kids water bottle"),
+    ("משהו לא מוכר", None),
+])
+def test_known_hebrew_queries(query, expected):
+    assert translate_known_query(query) == expected
+
+
+def test_escaped_translation_is_cleaned(monkeypatch):
+    translation._cache.clear()
+    monkeypatch.setattr(translation, "_translate_with_provider", lambda *args: "Men\\'\\s Clogs")
+    text, _, _ = asyncio.run(translation.translate_to_english_with_debug("קבקבי גברים"))
+    assert text == "Men's Clogs"
+
+
+def test_low_sellers_dropped_when_enough_better_ones():
+    low = [_p(i, rate=100, sales=2) for i in range(5)]
+    sellers = [{**_p(10 + i, rate=92, sales=300), "__relevance": 80.0} for i in range(5)]
+    top = pick_top_products(rank_products(low + sellers))
+    assert {p["product_id"] for p in top} == {10, 11, 12, 13, 14}
+
+
+def test_perfect_title_without_sales_loses_to_popular_partial_match():
+    exact = [_p(i, rate=100, sales=2) for i in range(5)]
+    popular = [{**_p(10 + i, rate=95, sales=2000), "__relevance": 66.0} for i in range(5)]
+    top = pick_top_products(rank_products(exact + popular))
+    assert {p["product_id"] for p in top} == {10, 11, 12, 13, 14}
+
+
+def test_low_sellers_kept_when_nothing_better():
+    top = pick_top_products(rank_products([_p(1, sales=2), _p(2, sales=500)]))
+    assert [p["product_id"] for p in top] == [2, 1]
+
+
+def test_golf_trainer_is_not_a_sneaker():
+    words = tokenize("men sneakers")
+    assert not match_search_words("PVC Golf Swing Trainer Aid Portable Men Women", words)
+    assert match_search_words("Men Shoes Sneakers Male Casual Running Shoes", words)
