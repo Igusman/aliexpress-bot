@@ -11,8 +11,9 @@ from services.hebrew_queries import translate_known_query
 
 load_dotenv()
 
-# Free providers first; ChatGPT (paid) is the last resort.
-PROVIDER_ORDER = ["google", "mymemory", "chatgpt"]
+# Google Translate has no quota of ours to spend but is often rate-limited on a
+# server; Gemini (free tier) comes next. MyMemory is the weakest, so it is last.
+PROVIDER_ORDER = ["google", "gemini", "mymemory"]
 PREFERRED_PROVIDER = "google"
 
 
@@ -48,47 +49,34 @@ def _translate_mymemory(text: str, source: str, target: str) -> str:
     ).translate(text)
 
 
-def _translate_chatgpt(text: str, source: str, target: str) -> str:
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise ValueError("OPENAI_API_KEY is not set")
+_GEMINI_QUERY_PROMPT = (
+    "Translate this Hebrew shopping query into the short English search terms a shopper would type on "
+    "AliExpress. Keep brand and model names. Return only the search terms, without quotes or explanations."
+)
+_GEMINI_TITLE_PROMPT = (
+    "Translate these product titles from English to natural Hebrew. There is one title per line: return "
+    "exactly one translated line for each, in the same order, without numbering or explanations."
+)
 
-    model = os.getenv("OPENAI_MODEL", "gpt-4o")
-    lang_name = {"he": "Hebrew", "en": "English", "auto": "detected language"}
-    source_name = lang_name.get(source, source)
-    target_name = lang_name.get(target, target)
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+def _translate_gemini(text: str, source: str, target: str) -> str:
+    model = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.1-flash-lite"
     payload = {
-        "model": model,
-        "temperature": 0,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You are a translation engine. Return only the translated text without quotes or explanations."
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Translate from {source_name} to {target_name}: {text}",
-            },
-        ],
+        "systemInstruction": {"parts": [{"text": _GEMINI_QUERY_PROMPT if target == "en" else _GEMINI_TITLE_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": text}]}],
     }
+    if model.startswith("gemini-3"):
+        payload["generationConfig"] = {"thinkingConfig": {"thinkingLevel": "minimal"}}
 
     response = requests.post(
-        "https://api.openai.com/v1/chat/completions",
-        headers=headers,
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": os.getenv("GEMINI_API_KEY", "").strip()},
         json=payload,
-        timeout=20,
+        timeout=PROVIDER_TIMEOUT_SECONDS,
     )
     response.raise_for_status()
-    data = response.json()
-    translated = data["choices"][0]["message"]["content"]
-    return _normalize_text(translated)
+    parts = response.json()["candidates"][0]["content"]["parts"]
+    return _normalize_text("".join(part.get("text", "") for part in parts if not part.get("thought")))
 
 
 def _translate_with_provider(provider: str, text: str, source: str, target: str) -> str:
@@ -96,14 +84,17 @@ def _translate_with_provider(provider: str, text: str, source: str, target: str)
         return _translate_google(text, source, target)
     if provider == "mymemory":
         return _translate_mymemory(text, source, target)
-    if provider == "chatgpt":
-        return _translate_chatgpt(text, source, target)
+    if provider == "gemini":
+        return _translate_gemini(text, source, target)
     raise ValueError(f"Unsupported provider: {provider}")
 
 
 def _provider_order() -> list:
     preferred = os.getenv("TRANSLATION_PROVIDER", PREFERRED_PROVIDER).strip().lower()
-    return [preferred] + [p for p in PROVIDER_ORDER if p != preferred]
+    order = [preferred] + [p for p in PROVIDER_ORDER if p != preferred]
+    if not os.getenv("GEMINI_API_KEY", "").strip():
+        order = [p for p in order if p != "gemini"]
+    return order
 
 
 def _compare_debug_enabled() -> bool:
