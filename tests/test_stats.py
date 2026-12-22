@@ -154,3 +154,21 @@ def test_a_crashed_search_is_recorded_as_an_error(monkeypatch, stats_file):
     with pytest.raises(RuntimeError):
         run(messages.handle_message(SimpleNamespace(message=message), SimpleNamespace(bot=AsyncMock())))
     assert sqlite3.connect(stats_file).execute("SELECT outcome FROM searches").fetchall() == [(stats.ERROR,)]
+
+
+@pytest.mark.parametrize("text, rows", [
+    ("tent עד 100 שקל", [("tent", stats.FOUND)]),
+    ("tent עד 5 שקל", [("tent עד 5 שקל", stats.NOTHING)]),
+    ("עד 100 שקל", []),
+])
+def test_budget_searches(monkeypatch, stats_file, text, rows):
+    run(stats.record_user(1))  # creates the file
+    monkeypatch.setattr(messages, "search_products_with_fallback",
+                        AsyncMock(return_value=(response(["Camping Tent"]), "test")))
+    monkeypatch.setattr(messages, "judge_titles", AsyncMock(return_value=None))
+    monkeypatch.setattr(messages, "enrich_products_with_details", AsyncMock(side_effect=lambda products: products))
+    monkeypatch.setattr(messages, "translate_titles_to_hebrew", AsyncMock(side_effect=lambda titles: titles))
+    monkeypatch.setattr(messages, "translate_to_english_with_debug", AsyncMock(return_value=("tent", "test", {})))
+    message = SimpleNamespace(text=text, chat=SimpleNamespace(id=1), reply_text=AsyncMock())
+    run(messages.handle_message(SimpleNamespace(message=message), SimpleNamespace(bot=AsyncMock())))
+    assert sqlite3.connect(stats_file).execute("SELECT query, outcome FROM searches").fetchall() == rows

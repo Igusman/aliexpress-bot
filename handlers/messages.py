@@ -20,6 +20,8 @@ from services.aliexpress_api import (
     pick_best_rate,
     search_products_with_fallback,
 )
+from services.budget import Budget, api_price_limits, parse_budget, price_in_ils
+from services.currency import convert_prices_to_ils
 from services.logging import log_search
 from services.ai_filter import MAX_TITLES, judge_titles
 from services.relevance import match_search_words, search_relevance_score, tokenize
@@ -47,11 +49,24 @@ def price_line(p: dict) -> str:
     currency = p.get("target_sale_price_currency")
     sale = p.get("target_sale_price") or "N/A"
     line = format_price(sale, currency)
+    if p.get("__converted_price"):
+        line = f"כ-{line}"  # AliExpress uses its own exchange rate
     discount = p.get("__discount", 0)
     original = p.get("target_original_price")
     if discount >= 1 and original:
         line += f" (במקום {format_price(original, p.get('target_original_price_currency') or currency)}, {discount:.0f}% הנחה)"
     return line
+
+
+def no_budget_match_text(products: list[dict], budget: Budget, keyword_words: list[str], hot_products: bool) -> str:
+    text = f"❌ לא מצאתי מוצרים מתאימים במחיר {budget.label()}."
+    prices = [
+        price_in_ils(p) for p in products
+        if price_in_ils(p) and (hot_products or match_search_words(p["__title"], keyword_words))
+    ]
+    if prices and budget.high and min(prices) > budget.high:
+        text += f" הזול ביותר שמצאתי עולה כ-{min(prices):.0f}₪."
+    return text + " נסה תקציב אחר או ניסוח אחר."
 
 
 def normalize_button_text(text: str) -> str:
@@ -229,17 +244,29 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     finally:
         text = update.message.text.strip() if update.message and update.message.text else ""
         timer.log(text)
-        await record_search(normalize_button_text(text), outcome)
+        if outcome:
+            # Without the budget, so that searches for one product count together.
+            # It is kept when nothing was found, because it may be the reason.
+            query = text if outcome == NOTHING else parse_budget(text)[0]
+            await record_search(normalize_button_text(query), outcome)
 
 
-async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, timer: StageTimer) -> str:
-    """Answer a search. Returns how it ended, for the statistics."""
+async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, timer: StageTimer) -> str | None:
+    """Answer a search. Returns how it ended, for the statistics, or None if there was nothing to search."""
     text = update.message.text.strip()
     chat_id = update.message.chat.id
 
-    normalized_text = normalize_button_text(text)
+    search_text, budget = parse_budget(text)
+    if budget:
+        budget = await budget.in_ils()
+        if not search_text:
+            await update.message.reply_text(f"💰 התקציב: {budget.label()}. איזה מוצר לחפש? לדוגמה: אוזניות עד 100 שקל")
+            return None
+
+    normalized_text = normalize_button_text(search_text)
     hot_products_requested = normalized_text in {"מוצרים חמים", "hot products", "hotproducts"}
-    button_query_config = BUTTON_QUERY_MAP.get(normalized_text)
+    # With a budget, a regular search finds more products than the hot products of a category.
+    button_query_config = None if budget else BUTTON_QUERY_MAP.get(normalized_text)
 
     if hot_products_requested:
         ack_text = "🔥 מביא לך עכשיו מוצרים חמים מ-AliExpress..."
@@ -262,8 +289,8 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
         quick_category_ids = os.getenv(button_query_config["category_env"], "").strip() or None
         # If hot products by category returns nothing, fallback can still use product.query with category filter.
         force_query = False
-    elif is_hebrew(text):
-        translated_text, translation_provider, translation_comparison = await translate_to_english_with_debug(text)
+    elif is_hebrew(search_text):
+        translated_text, translation_provider, translation_comparison = await translate_to_english_with_debug(search_text)
         timer.mark("translate_query")
         if translation_provider == "none":
             await ack
@@ -275,7 +302,7 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
             )
             return ERROR
     else:
-        translated_text = text
+        translated_text = search_text
 
     keyword_words = tokenize(translated_text)
 
@@ -315,6 +342,7 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
             page_size=50,
             category_ids=quick_category_ids,
             force_query=force_query,
+            price_limits=await api_price_limits(budget) if budget else None,
         )
     print(f"ALI_SEARCH_METHOD: {search_method}")
     timer.mark("search")
@@ -344,11 +372,19 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
         return NOTHING
 
     outcome = FOUND
+    await convert_prices_to_ils(products)
     products = [annotate_product(p, keyword_words, hot_products_requested) for p in products]
+    if budget:
+        in_budget = [p for p in products if budget.fits(p)]
+        print(f"BUDGET: {budget.label()}, {len(in_budget)} of {len(products)} products fit")
+        if not in_budget:
+            await update.message.reply_text(no_budget_match_text(products, budget, keyword_words, hot_products_requested))
+            return NOTHING
+        products = in_budget
     if hot_products_requested:
         filtered = products
     else:
-        filtered = await ai_matches(products, normalized_text if button_query_config else text, translated_text)
+        filtered = await ai_matches(products, normalized_text if button_query_config else search_text, translated_text)
         timer.mark("ai_filter")
         if filtered is None:
             filtered = [p for p in products if match_search_words(p["__title"], keyword_words)]
