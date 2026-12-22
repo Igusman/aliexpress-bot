@@ -241,6 +241,7 @@ async def search_products_with_fallback(
     page_size: int = 20,
     category_ids: str | None = None,
     force_query: bool = False,
+    price_limits: dict | None = None,
 ) -> tuple[dict, str]:
     """Search products using configured strategy.
 
@@ -251,6 +252,11 @@ async def search_products_with_fallback(
       sales (two pages). Smartmatch is not used: it requires a device_id. The default order of product.query is mostly
       products nobody bought, so the best sellers have to be asked for. The
       caller filters the merged list by relevance.
+
+    price_limits (min_sale_price / max_sale_price) adds two pages of best
+    sellers within the limits to the hybrid search. The other searches stay as
+    they are, because AliExpress may compare the limits with the price before
+    the discount and miss products on sale.
     """
     search_mode = os.getenv("ALI_SEARCH_MODE", "hybrid").strip().lower()
 
@@ -283,13 +289,19 @@ async def search_products_with_fallback(
         return query_data, "aliexpress.affiliate.product.query"
 
     top_sales_params = {**query_params, "sort": "LAST_VOLUME_DESC"}
-    responses = await asyncio.gather(
-        call_aliexpress_sync_api("aliexpress.affiliate.product.query", query_params),
-        call_aliexpress_sync_api("aliexpress.affiliate.product.query", top_sales_params),
-        call_aliexpress_sync_api("aliexpress.affiliate.product.query", {**top_sales_params, "page_no": page_no + 1}),
-    )
+    searches = {
+        "query": query_params,
+        "top_sales": top_sales_params,
+        "top_sales_2": {**top_sales_params, "page_no": page_no + 1},
+    }
+    if price_limits:
+        searches["budget"] = {**top_sales_params, **price_limits}
+        searches["budget_2"] = {**searches["budget"], "page_no": page_no + 1}
+    responses = await asyncio.gather(*(
+        call_aliexpress_sync_api("aliexpress.affiliate.product.query", params) for params in searches.values()
+    ))
     product_lists = [find_products_in_response(r) or [] for r in responses]
-    for name, response, found in zip(("query", "top_sales", "top_sales_2"), responses, product_lists):
+    for name, response, found in zip(searches, responses, product_lists):
         if not found:
             print(f"ALI_EMPTY_SEARCH ({name}): {get_api_error(response)}")
     merged = merge_products(product_lists)
@@ -297,7 +309,7 @@ async def search_products_with_fallback(
         return responses[0], "aliexpress.affiliate.product.query"
     counts = "/".join(str(len(products)) for products in product_lists)
     data = {"merged_response": {"resp_result": {"resp_code": 200, "result": {"products": {"product": merged}}}}}
-    return data, f"hybrid (query/top_sales/top_sales_2: {counts})"
+    return data, f"hybrid ({'/'.join(searches)}: {counts})"
 
 
 def merge_products(product_lists: list[list[dict]]) -> list[dict]:
