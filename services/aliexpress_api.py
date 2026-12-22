@@ -247,7 +247,9 @@ async def search_products_with_fallback(
     Modes:
     - smartmatch: use smartmatch only
     - query: use product.query only
-    - hybrid (default): smartmatch first, then product.query fallback
+    - hybrid (default): merge smartmatch, product.query and product.query
+      sorted by sales. Smartmatch is a recommendation engine, so on its own it
+      misses exact matches; the caller filters the merged list by relevance.
     """
     search_mode = os.getenv("ALI_SEARCH_MODE", "hybrid").strip().lower()
 
@@ -279,15 +281,36 @@ async def search_products_with_fallback(
         query_data = await call_aliexpress_sync_api("aliexpress.affiliate.product.query", query_params)
         return query_data, "aliexpress.affiliate.product.query"
 
-    # hybrid: run both at once (instead of query only after smartmatch came
-    # back empty, which doubled the wait), prefer smartmatch when it has results.
-    smartmatch_data, query_data = await asyncio.gather(
-        call_aliexpress_sync_api("aliexpress.affiliate.product.smartmatch", smartmatch_params),
+    top_sales_params = {**query_params, "sort": "LAST_VOLUME_DESC"}
+    responses = await asyncio.gather(
         call_aliexpress_sync_api("aliexpress.affiliate.product.query", query_params),
+        call_aliexpress_sync_api("aliexpress.affiliate.product.query", top_sales_params),
+        call_aliexpress_sync_api("aliexpress.affiliate.product.smartmatch", smartmatch_params),
     )
-    if find_products_in_response(smartmatch_data):
-        return smartmatch_data, "aliexpress.affiliate.product.smartmatch"
-    return query_data, "aliexpress.affiliate.product.query"
+    product_lists = [find_products_in_response(r) or [] for r in responses]
+    merged = merge_products(product_lists)
+    if not merged:
+        return responses[0], "aliexpress.affiliate.product.query"
+    counts = "/".join(str(len(products)) for products in product_lists)
+    data = {"merged_response": {"resp_result": {"resp_code": 200, "result": {"products": {"product": merged}}}}}
+    return data, f"hybrid (query/top_sales/smartmatch: {counts})"
+
+
+def merge_products(product_lists: list[list[dict]]) -> list[dict]:
+    """One list without repeated product IDs. A field missing in the first
+    copy of a product is filled in from the later ones."""
+    merged: dict[str, dict] = {}
+    for products in product_lists:
+        for p in products:
+            if not isinstance(p, dict):
+                continue
+            pid = str(p.get("product_id") or p.get("product_detail_url") or id(p))
+            first = merged.setdefault(pid, p)
+            if first is not p:
+                for field, value in p.items():
+                    if first.get(field) in (None, ""):
+                        first[field] = value
+    return list(merged.values())
 
 
 async def compare_search_methods(

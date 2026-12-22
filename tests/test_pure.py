@@ -8,7 +8,7 @@ from services.aliexpress_api import (
     parse_metric_count,
     pick_best_rate,
 )
-from services.utils import match_search_words, search_relevance_score, tokenize
+from services.relevance import match_search_words, search_relevance_score, tokenize
 
 
 # generate_signature

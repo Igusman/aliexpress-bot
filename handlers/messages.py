@@ -21,7 +21,8 @@ from services.aliexpress_api import (
     search_products_with_fallback,
 )
 from services.logging import log_search
-from services.utils import tokenize, match_search_words, rank_products, search_relevance_score
+from services.relevance import match_search_words, search_relevance_score, tokenize
+from services.utils import pick_top_products, rank_products
 
 BUTTON_QUERY_MAP = {
     "נעליים": {"keywords": "shoes", "category_env": "ALI_CATEGORY_SHOES"},
@@ -347,8 +348,8 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
     for p in enriched_candidates:
         annotate_product(p, keyword_words, hot_products_requested)
 
-    # Most relevant first, then best combination of rating, sales and discount.
-    top5 = rank_products(enriched_candidates)[:5]
+    # Most relevant first, then best combination of sales, rating and discount.
+    top5 = pick_top_products(rank_products(enriched_candidates))
 
     # Both at once:
     # - every product should link through the affiliate account; products the

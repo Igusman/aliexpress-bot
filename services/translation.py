@@ -104,6 +104,23 @@ def _provider_order() -> list:
     return [preferred] + [p for p in PROVIDER_ORDER if p != preferred]
 
 
+# Hebrew product names that a literal translation gets wrong ("backup battery"
+# instead of "power bank"). Used only when the whole query is one of these.
+_QUERY_GLOSSARY = {
+    "סוללת גיבוי": "power bank",
+    "סוללה ניידת": "power bank",
+    "מטען נייד": "power bank",
+    "תיק צד": "crossbody bag",
+    "מצלמת רכב": "dash cam",
+    "מצלמת דרך": "dash cam",
+    "מכונת תספורת": "hair clipper",
+    "מברגה": "electric screwdriver",
+    "פנס ראש": "headlamp",
+    "נעלי בית": "slippers",
+    "נעלי ספורט": "sneakers",
+}
+
+
 def _compare_debug_enabled() -> bool:
     return os.getenv("TRANSLATION_COMPARE_DEBUG", "0").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -190,6 +207,9 @@ async def translate_to_english_with_debug(text: str) -> Tuple[str, str, Dict[str
     comparison: Dict[str, Dict[str, str]] = {}
     if _compare_debug_enabled():
         comparison = await compare_translations(text, source="he", target="en")
+    known = _QUERY_GLOSSARY.get(" ".join(text.split()))
+    if known:
+        return known, "glossary", comparison
     selected_text, provider = await translate(text, source="he", target="en")
     if not selected_text:
         selected_text = text
