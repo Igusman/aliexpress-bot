@@ -25,5 +25,8 @@ Thumbs.db
 # Search log (see SEARCH_LOG_TO_FILE)
 search_log.txt
 
+# Usage statistics
+stats.db*
+
 # pytest
 .pytest_cache/

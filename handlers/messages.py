@@ -24,6 +24,7 @@ from services.logging import log_search
 from services.ai_filter import MAX_TITLES, judge_titles
 from services.relevance import match_search_words, search_relevance_score, tokenize
 from services.search_sessions import PAGE_SIZE, get_session, order_by_best, results_keyboard, save_session
+from services.stats import CLOSE, ERROR, FOUND, NOTHING, record_search
 from services.utils import rank_products, shortlist
 
 BUTTON_QUERY_MAP = {
@@ -222,13 +223,17 @@ def small_image_url(url: str) -> str:
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     timer = StageTimer()
+    outcome = ERROR
     try:
-        await _handle_message(update, context, timer)
+        outcome = await _handle_message(update, context, timer)
     finally:
-        timer.log(update.message.text.strip() if update.message and update.message.text else "")
+        text = update.message.text.strip() if update.message and update.message.text else ""
+        timer.log(text)
+        await record_search(normalize_button_text(text), outcome)
 
 
-async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, timer: StageTimer):
+async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, timer: StageTimer) -> str:
+    """Answer a search. Returns how it ended, for the statistics."""
     text = update.message.text.strip()
     chat_id = update.message.chat.id
 
@@ -268,7 +273,7 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
                 "⚠️ שירות התרגום עמוס כרגע ולא הצלחתי לתרגם את החיפוש. "
                 "נסה שוב בעוד דקה, או כתוב את שם המוצר באנגלית."
             )
-            return
+            return ERROR
     else:
         translated_text = text
 
@@ -334,10 +339,11 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
         if api_error and ("error_response" in data or "error" in data):
             # The request itself failed (bad keys/signature, network...), not an empty result.
             await update.message.reply_text("⚠️ שגיאה בחיבור ל-AliExpress. נסה שוב בעוד כמה דקות.")
-        else:
-            await update.message.reply_text("❌ לא נמצאו מוצרים.")
-        return
+            return ERROR
+        await update.message.reply_text("❌ לא נמצאו מוצרים.")
+        return NOTHING
 
+    outcome = FOUND
     products = [annotate_product(p, keyword_words, hot_products_requested) for p in products]
     if hot_products_requested:
         filtered = products
@@ -352,7 +358,8 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
         fallback_ranked = [p for p in products if p["__relevance"] > 0]
         if not fallback_ranked:
             await update.message.reply_text("❌ לא נמצאו מוצרים מתאימים לחיפוש. נסה לנסח אחרת.")
-            return
+            return NOTHING
+        outcome = CLOSE
         await update.message.reply_text("⚠️ לא נמצאו תוצאות מדויקות, מציג את התוצאות הקרובות ביותר:")
         filtered = rank_products(fallback_ranked, min_rating=0)[:10]
 
@@ -378,6 +385,7 @@ async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, ti
     token = save_session(query_label, chat_id, ordered)
     keyboard = results_keyboard(token, get_session(token, chat_id), "best", 0)
     await send_products(update.message, context, top5, timer, reply_markup=keyboard)
+    return outcome
 
 
 async def send_photos(context: ContextTypes.DEFAULT_TYPE, chat_id: int, images: list[tuple[str, str]]) -> None:
